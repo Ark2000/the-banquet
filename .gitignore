@@ -1,0 +1,6 @@
+node_modules/
+captures/
+work/
+build/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>赴宴　THE BANQUET</title>
+<meta name="theme-color" content="#171711">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect fill='%239b2418' height='62' width='62' x='1' y='1' rx='5'/%3E%3Ctext x='7' y='50' font-size='49' font-family='serif' fill='%23f9ead0'%3E宴%3C/text%3E%3C/svg%3E">
+<style>/*STYLES*/</style>
+</head><body>
+<main id="game">
+<canvas id="world" aria-label="白石坳村" tabindex="0"></canvas>
+<div id="hud" hidden>
+ <div id="chapter"></div><div id="task"></div>
+ <div id="reticle"></div><div id="markers"></div><div id="focus"></div>
+ <div id="speech" aria-live="polite"></div><div id="thought"></div><div id="bar"></div>
+ <div id="pocket"></div><div id="saved"></div>
+ <div id="touch"><div id="stick"><i></i></div>
+ <button data-touch="pause">Ⅱ</button><button data-touch="book">册</button>
+ <button data-touch="crouch">蹲</button><button data-touch="use">查</button></div>
+</div>
+<section id="title" aria-label="主菜单">
+ <img class="backdrop" alt="" src="data:image/webp;base64,@asset(gate)">
+ <div class="veil"></div>
+ <div id="titleBlock">
+  <div class="location"><i></i><span id="menuLocation">广 西　·　一 九 六 八</span><i></i></div>
+  <h1><img alt="赴宴" src="data:image/webp;base64,@asset(title)"></h1>
+  <div class="enTitle">THE BANQUET</div>
+  <div class="slogan" id="tagline">全村赴宴，人人有份。</div>
+  <nav id="primary">
+   <button id="resume" hidden data-cmd="resume">继续</button>
+   <button id="start" data-cmd="start" class="current">进村</button>
+   <button id="settings" data-cmd="settings">设置</button>
+   <button id="notes" data-cmd="about">创作手记</button>
+  </nav>
+ </div>
+ <button id="language" data-cmd="language" aria-label="Language">简中　/　EN</button>
+ <div class="menuFoot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16v-4a9 9 0 0 1 18 0v4m-17-3h3v8H4q-1 0-1-2v-4q0-2 1-2Zm16 0h-3v8h3q1 0 1-2v-4q0-2-1-2Z"/></svg><span id="phones">建议佩戴耳机</span></div>
+ <div id="progress"><i></i></div>
+</section>
+<section id="modal" hidden></section>
+<div id="grain"></div>
+<div id="fade"></div>
+<div id="error" hidden></div>
+</main>
+<!--LICENSES-->
+<script>/*BUNDLE*/</script>
+</body></html>
