@@ -24,7 +24,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: node tools/build.mjs --fast
+      - run: npx wfe build
       - name: Stage GitHub Pages site
         run: |
           mkdir -p _site
