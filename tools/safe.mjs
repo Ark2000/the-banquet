@@ -6,7 +6,7 @@ const noLock=()=>{
  Element.prototype.requestFullscreen=refuse
 }
 export async function launch(chromium,opts={}){
- const browser=await chromium.launch({...opts,headless:true,args:[...(opts.args||[]),'--mute-audio']})
+ const browser=await chromium.launch({...opts,headless:true,args:[...(opts.args||[]),'--enable-unsafe-webgpu','--mute-audio']})
  const context=browser.newContext.bind(browser)
  browser.newContext=async(o)=>{const c=await context(o);await c.addInitScript(noLock);return c}
  browser.newPage=async(o)=>(await browser.newContext(o)).newPage()

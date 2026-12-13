@@ -1,4 +1,4 @@
-import * as T from 'three'
+import * as T from 'three/webgpu'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {InstancePool,SpatialWorld,MASK_SOLID,MASK_SIGHT} from 'web-fps-engine'
 import {V,maps,models,paint,letters,star,agePaper,handSign,rng,seed,PI,TAU,HP,clamp} from './assets.js'
@@ -10,18 +10,18 @@ export const group=(parent,x=0,y=0,z=0,rot=0,live=false)=>{
 const materialMap=new Map()
 export function solid(color,rough=.84,metal=.0){
  const k=[color,rough,metal].join(':')
- if(!materialMap.has(k))materialMap.set(k,new T.MeshStandardMaterial({color,roughness:rough,metalness:metal}))
+ if(!materialMap.has(k))materialMap.set(k,new T.MeshStandardNodeMaterial({color,roughness:rough,metalness:metal}))
  return materialMap.get(k)
 }
 export const m={}
 export function surf(map,col=0xffffff,scale=1,rough=.87,str=.4){
- const mat=new T.MeshStandardMaterial({map:maps[map],color:col,roughness:rough})
+ const mat=new T.MeshStandardNodeMaterial({map:maps[map],color:col,roughness:rough})
  if(maps[map+'N']){mat.normalMap=maps[map+'N'];mat.normalScale.setScalar(str)}
  mat.userData.uvScale=scale
  return mat
 }
 export function paperMat(tex,col=0xffffff,alphaTest=.24){
- return new T.MeshStandardMaterial({color:col,map:tex,side:T.DoubleSide,alphaTest,roughness:.96})
+ return new T.MeshStandardNodeMaterial({color:col,map:tex,side:T.DoubleSide,alphaTest,roughness:.96})
 }
 export function palette(){
  Object.assign(m,{

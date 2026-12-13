@@ -1,6 +1,6 @@
 {
   "name": "the-banquet",
-  "description": "赴宴 — a first-person village in a self-contained HTML file",
+  "description": "赴宴 �?a first-person village in a self-contained HTML file",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,6 +16,6 @@
     "playwright-core": "1.66.0",
     "sharp": "0.35.6",
     "three": "0.187.0",
-    "web-fps-engine": "github:Ark2000/web-fps-engine#v0.1.3"
+    "web-fps-engine": "github:Ark2000/web-fps-engine#v0.2.0"
   }
 }
