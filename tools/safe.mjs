@@ -3,6 +3,7 @@
 const noLock=()=>{
  const refuse=function(){return Promise.reject(new DOMException('Pointer lock is disabled in tests','NotSupportedError'))}
  Element.prototype.requestPointerLock=refuse
+ Element.prototype.requestFullscreen=refuse
 }
 export async function launch(chromium,opts={}){
  const browser=await chromium.launch({...opts,headless:true,args:[...(opts.args||[]),'--mute-audio']})

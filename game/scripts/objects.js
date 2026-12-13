@@ -27,8 +27,11 @@ export function objectStudio(gpu){
    c.textAlign='center';c.fillStyle='#443428';c.font='266px Ink';c.fillText(num,0,87)
    c.restore()
    letters(c,'白石坳',256,413,33,'#756850','Song',134)
-   agePaper(c,w,h,1.38)
-   c.globalCompositeOperation='destination-in';c.beginPath();c.arc(256,256,252,0,Math.PI*2);c.fillStyle='white';c.fill()
+   // Ageing runs off-thread; the round mask is cut after it, as before.
+   agePaper(c,w,h,1.38).then(()=>{
+    c.globalCompositeOperation='destination-in';c.beginPath();c.arc(256,256,252,0,Math.PI*2);c.fillStyle='white';c.fill()
+    t.needsUpdate=true
+   })
   })
   card(p,paperMat(t),0,.003,0,.109,.109,0,Math.PI*.5)
   ring(p,m.enamel,0,.003,0,.056,.0033)

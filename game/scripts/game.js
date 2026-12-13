@@ -1,5 +1,6 @@
 import {debug} from './debug.js'
-import {assets,V,paint,seed,clamp,picture} from './assets.js'
+import {SaveStore} from 'web-fps-engine'
+import {assets,titleArt,aged,store,V,paint,seed,clamp,picture} from './assets.js'
 import {makeView} from './render.js'
 import {buildVillage} from './village.js'
 import {initial,defaultSettings,t,english,lang,goal,hint,speech,cupNums,sequence} from './story.js'
@@ -12,8 +13,24 @@ import {settingsMenu,pauseMenu,about,credits,guide,newConfirm,seatView,endingTex
 
 const $=id=>document.getElementById(id)
 const SAVE='baishiao.episode1.v4',PREF='baishiao.prefs.v3'
-function read(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}}
-function keep(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}
+// Saves keep their pre-engine on-disk form (the bare JSON value under the same keys), so existing
+// progress and outside tools read them unchanged: SaveStore's envelope is unwrapped on write, and a
+// bare value reads back as a version-0 save that migrates as-is. When storage is blocked or full,
+// SaveStore falls back to memory and save() reports false.
+const bare={
+ getItem:k=>localStorage.getItem(k),
+ setItem:(k,v)=>localStorage.setItem(k,JSON.stringify(JSON.parse(v).d)),
+ removeItem:k=>localStorage.removeItem(k)
+}
+const stores={}
+const saves=k=>stores[k]||(stores[k]=new SaveStore(k,1,{0:x=>x},{storage:bare}))
+function read(k){return saves(k).load()}
+function keep(k,v){return saves(k).save(v)}
+// The third-party notices travel as a comment at the end of the file (wfe build).
+function licenseText(){
+ for(const n of document.body.childNodes)if(n.nodeType===8&&n.data.includes('THIRD-PARTY NOTICES'))return n.data.trim()
+ return ''
+}
 function loadSettings(){
  const d=defaultSettings(),raw=read(PREF)
  if(!raw)return d
@@ -49,7 +66,6 @@ function paperNoise(){
  })
  const fiber='url('+tex.image.toDataURL('image/webp',.85)+')'
  document.documentElement.style.setProperty('--fiber',fiber)
- document.documentElement.style.setProperty('--wood','url('+picture('plank')+')')
  $('grain').style.backgroundImage=fiber
  tex.dispose()
 }
@@ -61,15 +77,25 @@ export class Game{
   this.controls=new Controls(this,$('world'));this.events=new StoryEvents(this)
   this.sound=new VillageSound(this.cfg,(...a)=>this.events.caption(...a))
   this.focus=null;this.selection=0;this.hintOpen=false
-  this.wire();this.menuLabels();paperNoise()
+  this.wire();this.menuLabels()
+  // The title art sits before this script in the file: show it as soon as it decodes, and paint
+  // the paper grain after that first frame.
+  this.title=titleArt().catch(e=>console.warn(e))
+  setTimeout(paperNoise,0)
  }
  async boot(){
   const line=$('progress').firstElementChild
-  await assets(n=>{line.style.width=(n*76+2)+'%'})
-  this.view=makeView($('world'));this.view.size(this.cfg)
+  await assets(n=>{line.style.width=(n*70+2)+'%'})
+  document.documentElement.style.setProperty('--wood','url('+picture('plank')+')')
+  this.view=await makeView($('world'),this.cfg)
   this.world=buildVillage(this.view)
-  line.style.width='89%'
   this.studio=objectStudio(this.view.gpu)
+  line.style.width='78%'
+  // Paper ageing and the fbm bake run on workers; shaders compile in parallel while they finish.
+  await Promise.all([aged(),this.view.baking,this.view.engine.compile(this.view.scene,this.view.camera)])
+  store.bakes.dispose()
+  this.guard()
+  line.style.width='89%'
   this.controls.load(this.s.at)
   this.controls.tick(.001);this.sync(true)
   this.view.draw(.0001,0,0,this.cfg,true)
@@ -102,12 +128,26 @@ export class Game{
     if(this.mode==='settings')this.renderPanel()
    })
    window.addEventListener('pagehide',()=>this.save(false))
-   $('world').addEventListener('webglcontextlost',e=>{
-     e.preventDefault();this.save(false)
-     if(this.mode==='walk')this.pause()
-     $('error').textContent=t('画面暂时中断，已保留进度。重新加载以继续。','Graphics interrupted. Reload to resume.');$('error').hidden=false
+
+ }
+ // GPU resets (driver updates, tab restore, mobile memory pressure): the engine's ContextGuard
+ // reports the loss; the game saves, stops drawing, then re-decodes textures from their Blobs,
+ // redraws the static shadow map and re-uploads painted canvases and baked noise. No reload.
+ guard(){
+   this.view.engine.onContext({
+     lost:()=>{
+       this.gpuLost=true;this.save(false)
+       this.events.show('saved',t('画面暂时中断，正在恢复……','Graphics interrupted. Restoring…'),8)
+     },
+     restored:async()=>{
+       await store.restoreGPU()
+       this.view.restore()
+       this.gpuLost=false;this.last=performance.now()
+       this.events.hide('saved')
+       if(this.mode==='cup')this.studio(this.cup,this.side,.017,this.cfg)
+       else this.preview()
+     }
    })
-   $('world').addEventListener('webglcontextrestored',()=>{this.view.updateShadow();$('error').hidden=true})
  }
  menuLabels(){
    $('resume').hidden=!this.slot||!!this.slot.ending
@@ -217,7 +257,7 @@ export class Game{
     default:return
    }
    p.dataset.kind=m;p.innerHTML=html;p.scrollTop=0
-   if(m==='credits')p.querySelector('.licenseText').textContent=$('licenses').textContent
+   if(m==='credits')p.querySelector('.licenseText').textContent=licenseText()
    if(m==='cup'&&this.studio)this.studio(this.cup,this.side,.017,this.cfg)
  }
  back(){
@@ -453,7 +493,7 @@ export class Game{
    const step=Math.max(0,Math.min(.33,(now-this.last)/1000)),dt=Math.max(.0001,Math.min(.147,step))
    this.last=now
    const playing=this.mode==='walk',live=playing||['cut','ending'].includes(this.mode)
-   if(this.started&&!document.hidden){
+   if(this.started&&!document.hidden&&!this.gpuLost){
      if(playing){this.view.pace(step,this.cfg);this.controls.tick(dt)}
      if(live||['doc','photo','cup','lock','board','journal'].includes(this.mode))this.s.sceneTime+=Math.max(0,step)
      if(playing&&(this.s.sceneTime-this.lastSave>7)){this.save(false);this.lastSave=this.s.sceneTime}

@@ -1,22 +1,20 @@
 import {T,m,maps,V,paint,seed,clamp} from './craft.js'
+import {store} from './assets.js'
 export function wireLight(view,space,spots=[]){
  const ao=space.occlusion
  const lamps=Array.from({length:12},(_,i)=>spots[i]?new T.Vector4(...spots[i]):new T.Vector4(0,-200,0,0))
  ao.needsUpdate=true
- const noise=paint(512,512,(c,w,h)=>{
-   const data=c.createImageData(w,h),d=data.data,r=seed(1693)
-   for(let k=2;k<257;k*=2){
-    const p=Array.from({length:k*k},()=>r()),weight=140/Math.pow(k,.44)
-    const at=(i,j)=>p[(i%k)+k*(j%k)],mix=(a,b,t)=>a+(b-a)*t
-    for(let x=0;x<w;x++)for(let y=0;y<h;y++){
-     let s=x/w*k,t=y/h*k,i=Math.floor(s),j=Math.floor(t),u=s-i,v=t-j
-     u=u*u*(3-2*u);v=v*v*(3-2*v)
-     const a=mix(mix(at(i,j),at(i+1,j),u),mix(at(i,j+1),at(i+1,j+1),u),v)
-     const ix=(y*w+x)*4;d[ix]+=a*weight;d[ix+1]=r(0,256);d[ix+2]=d[ix];d[ix+3]=255
-    }
-   }
-   c.putImageData(data,0,0)
- },true)
+ // The fbm bake runs on a worker (IndexedDB-cached across visits); the texture is filled when it
+ // returns, and boot() waits for it before the first frame.
+ const noise=new T.DataTexture(new Uint8Array(512*512*4),512,512) // full size up front: storage never reallocates
+ noise.wrapS=noise.wrapT=T.RepeatWrapping;noise.anisotropy=4
+ noise.magFilter=T.LinearFilter;noise.minFilter=T.LinearMipmapLinearFilter;noise.generateMipmaps=true
+ noise.colorSpace=T.NoColorSpace
+ view.noise=noise
+ view.baking=store.bake('fbm512','fbm',{w:512,h:512,seed:1693}).then(r=>{
+   noise.image={data:new Uint8Array(r.data.buffer,r.data.byteOffset,r.data.byteLength),width:r.w,height:r.h}
+   noise.needsUpdate=true
+ })
  const already=new Set()
  function wire(mat){
   if(!mat?.isMeshStandardMaterial||already.has(mat))return
@@ -108,18 +106,23 @@ export function wireLight(view,space,spots=[]){
      reflectedLight.indirectDiffuse*=cover;
      reflectedLight.indirectSpecular*=cover;
      reflectedLight.directDiffuse*=mix(.60,1.,contact);
-     ${plant?`reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(.24,.225,.14)*(1.-dusk*.65);`:''}
+     ${plant?`reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(.24,.225,.14)*(1.-dusk*.65);`:`
      ${fabric?`reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(.31,.16,.12);`:''}
-     float l1=distance(wPos,vec3(-13.28,1.14,2.89));
-     float l2=distance(wPos,vec3(12.72,1.23,-2.83));
-     float lamp=1./(.38+1.41*l1*l1)+1./(.32+1.34*l2*l2);
-     for(int i=0;i<12;i++){float li=distance(wPos,lamps[i].xyz);lamp+=lamps[i].w/(.36+1.38*li*li);}
+     vec3 d1=wPos-vec3(-13.28,1.14,2.89),d2=wPos-vec3(12.72,1.23,-2.83);
+     float lamp=1./(.38+1.41*dot(d1,d1))+1./(.32+1.34*dot(d2,d2));
+     for(int i=0;i<12;i++){
+       float lw=lamps[i].w;
+       if(lw>0.){vec3 dv=wPos-lamps[i].xyz;lamp+=lw/(.36+1.38*dot(dv,dv));}
+     }
      reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(1.,.41,.092)*lamp*(.32+.59*dusk);
-     float facade=abs(wPos.x);
-     float paneZ=wPos.z< -7.?(wPos.x<0.? -15.6: -16.62):(wPos.x<0.?1.: -1.72);
-     float bands=exp(-.18*pow(abs(pos2.y-paneZ),2.))+exp(-.38*pow(abs(pos2.y-paneZ-3.11),2.))+exp(-.38*pow(abs(pos2.y-paneZ+2.86),2.));
-     float bounce=exp(-.25*pow(abs(facade-7.79),1.62))*bands*inHome*(1.-dusk*.76)*.468;
-     reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(1.,.806,.56)*bounce;
+     if(inHome>.005){
+       float facade=abs(wPos.x);
+       float paneZ=wPos.z< -7.?(wPos.x<0.? -15.6: -16.62):(wPos.x<0.?1.: -1.72);
+       float dz0=pos2.y-paneZ,dz1=dz0-3.11,dz2=dz0+2.86;
+       float bands=exp(-.18*dz0*dz0)+exp(-.38*dz1*dz1)+exp(-.38*dz2*dz2);
+       float bounce=exp(-.25*pow(abs(facade-7.79),1.62))*bands*inHome*(1.-dusk*.76)*.468;
+       reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(1.,.806,.56)*bounce;
+     }`}
      reflectedLight.indirectDiffuse*=.83+.29*nv;
     `)
   }

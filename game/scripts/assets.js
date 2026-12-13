@@ -1,30 +1,46 @@
 import * as T from 'three'
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
-import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js'
+import {AssetManager} from 'web-fps-engine'
 
-export const files=PAYLOAD.files, maps={}, models={}
-export const bytes=id=>{
- const s=files[id]
- if(!s)throw Error('Resource not present: '+id)
- const a=Uint8Array.fromBase64?Uint8Array.fromBase64(s):Uint8Array.from(atob(s),c=>c.charCodeAt(0))
- return a.buffer
+// All bytes live in inert <script type="application/wfe-asset"> blocks. The AssetManager decodes
+// Base64 off-thread into Blobs and drops the DOM text; textures decode with createImageBitmap and
+// their CPU copies are closed after upload (restoreGPU() re-decodes after a context loss).
+export const store=new AssetManager({
+ pcmBudgetMB:64, // VillageSound runs its own 32 MB LRU and evicts through store.evictAudio
+ bake:{fallback:()=>import('./bakes.js')}
+})
+export const maps={}, models={}, urls={}
+const ids=mime=>Object.entries(store.payload.manifest.assets).filter(([,a])=>a.mime===mime).map(([id])=>id)
+export const sounds=()=>ids('audio/ogg').map(id=>id.slice(4))
+// Blob URLs for the few images shown in the DOM (title art, the family portrait, the wood grain).
+const DOM_IMAGES=['family0','family1','family2','family3','plank']
+export const picture=id=>urls[id]||''
+async function url(id){
+ if(!urls[id])urls[id]=URL.createObjectURL(await store.bytes(id))
+ return urls[id]
 }
-export const picture=n=>'data:image/webp;base64,'+files[n]
+// Title art is placed before the bundle in the file: show it as soon as it has decoded.
+export function titleArt(){
+ return Promise.all([...document.querySelectorAll('img[data-asset]')].map(async img=>{
+  img.src=await url(img.dataset.asset)
+  await img.decode().catch(()=>{})
+ }))
+}
+// The prints sheet is cloned into three materials (offsets); keep its bitmap for those clones.
+const KEEP=new Set(['prints'])
 export async function assets(progress) {
- const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
- const tex=new T.TextureLoader()
+ const imgs=ids('image/webp').filter(id=>id!=='gate'&&id!=='title')
+ const glbs=ids('model/gltf-binary')
  let done=0
- function step(){progress(++done/(PAYLOAD.imgs.length+PAYLOAD.glbs.length))}
- const faces=['Ink','Song','Grotesk'].map(s=>document.fonts.load('18px '+s,'赴宴'))
- await Promise.all([...faces,...PAYLOAD.imgs.map(async id=>{
-   const t=await tex.loadAsync(picture(id))
-   t.colorSpace=id.endsWith('N')?T.NoColorSpace:T.SRGBColorSpace
-   t.wrapS=t.wrapT=T.RepeatWrapping
-   t.anisotropy=4
+ const total=imgs.length+glbs.length
+ const step=()=>progress(++done/total)
+ const faces=Promise.all([store.font('Ink','font-ink',{display:'swap'}),...['Song','Grotesk'].map(s=>document.fonts.load('18px '+s,'赴宴'))])
+ const NO_ANISO=new Set(['leaves','bamboo','karst'])
+ await Promise.all([faces,...DOM_IMAGES.map(url),...imgs.map(async id=>{
+   const t=await store.texture(id,{srgb:!id.endsWith('N'),repeat:true,aniso:NO_ANISO.has(id)?1:4,keepCPU:KEEP.has(id)})
    maps[id]=t
    step()
- }),...PAYLOAD.glbs.map(async id=>{
-   const {scene}=await loader.parseAsync(bytes(id),'')
+ }),...glbs.map(async id=>{
+   const scene=await store.gltf(id)
    models[id]=scene
    scene.traverse(m=>{
      if(!m.isMesh)return
@@ -57,20 +73,26 @@ export function paint(w,h,fn,linear=false){
  const m=new T.CanvasTexture(canvas)
  m.anisotropy=4;m.wrapS=m.wrapT=T.RepeatWrapping
  m.colorSpace=linear?T.NoColorSpace:T.SRGBColorSpace
+ textures.set(canvas,m)
  return m
 }
+const textures=new WeakMap()
+// Painted canvases are kept: after a WebGL context loss three re-uploads them from the canvas.
+// Paper ageing is a per-pixel loop over every sign and document. It runs on the bake workers;
+// the canvas is repainted (and its texture re-uploaded) when the result returns. boot() awaits
+// all of them before the first frame, so nothing is ever seen un-aged.
+const ageing=new Set()
 export function agePaper(c,w,h,strength=1,holes=false) {
- const f=seed(w*41+h*5),data=c.getImageData(0,0,w,h),d=data.data
- for(let i=0;i<d.length;i+=4){
-   if(!d[i+3])continue
-   let x=(i/4)%w, y=Math.floor(i/4/w)
-   const v=(f(-19,19)+f(-9,7))*strength
-   const u=Math.min(x,w-x,y,h-y)
-   if(holes&&(v<-20||u<f(0,6)))d[i+3]*=f(.1,.8)
-   d[i]+=v;d[i+1]+=v;d[i+2]+=v
- }
- c.putImageData(data,0,0)
+ const data=c.getImageData(0,0,w,h)
+ const job=store.bakes.run(null,'agePaper',{data:data.data,w,h,strength,holes},[data.data.buffer]).then(r=>{
+  c.putImageData(new ImageData(r.data,w,h),0,0)
+  const tex=textures.get(c.canvas)
+  if(tex)tex.needsUpdate=true
+ })
+ ageing.add(job);job.finally(()=>ageing.delete(job))
+ return job
 }
+export const aged=()=>Promise.all([...ageing])
 export function letters(c,str,x,y,size,color,font='Ink',width=0,vertical=false){
  c.save()
  c.textAlign='center';c.textBaseline='middle';c.font=size+'px '+font+',serif';c.fillStyle=color
@@ -105,4 +127,3 @@ export function handSign(text,opts={}){
    agePaper(c,w,h,1.18,true)
  })
 }
-

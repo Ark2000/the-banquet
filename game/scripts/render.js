@@ -1,10 +1,7 @@
 import * as T from 'three'
+import {Engine,RenderPipeline} from 'web-fps-engine'
 import {maps,V,seed,clamp,damp,TAU} from './assets.js'
 
-const vert=`
- varying vec2 vUv;
- void main(){vUv=uv; gl_Position=vec4(position.xy,0.,1.);}
-`
 const skyVert=`
  varying vec3 d;
  void main(){ d=position; vec4 p=projectionMatrix*modelViewMatrix*vec4(position,1.); gl_Position=p.xyww; }
@@ -31,35 +28,16 @@ const skyFrag=`
   gl_FragColor=vec4(col,1.);
  }
 `
-const postFrag=`
+// Banquet's grade, ported to the wfe GradePass contract: same film curve, dusk haze, distress
+// tearing, vignette and grain. The engine supplies the HDR scene (R11G11B10F / RGBA16F), depth,
+// half-resolution AO and a bloom chain. FXAA (standard) and MSAA (high) replace the old
+// texture-blurring 4-neighbour filter; the bloom chain replaces the dotted 8-tap halo.
+const GRADE=`
+ #include <wfe_common>
  varying vec2 vUv;
- uniform sampler2D image;
- uniform sampler2D depths;
- uniform vec2 pixel;
- uniform vec2 rangeNF;
- uniform float time, inside, dusk, exposure, distress, quality;
- float zAt(vec2 uv){float z=texture2D(depths,uv).x;return rangeNF.x*rangeNF.y/(rangeNF.y-z*(rangeNF.y-rangeNF.x));}
+ uniform float inside, dusk, exposure, distress, uHalo;
  float hash(vec2 p){return fract(52.982*fract(dot(p,vec2(.06711056,.00583715))));}
- vec3 rgb(vec2 p){return texture2D(image,p).rgb;}
  float lum(vec3 c){return dot(c,vec3(.243,.683,.074));}
- float occ(vec2 uv,float z,float scale){
-   // Paired samples suppress halos on smooth slopes.
-   float o=0.;
-   float a=hash(gl_FragCoord.xy)*6.283;
-   vec2 d=vec2(cos(a),sin(a));
-   vec2 r=vec2(pixel.x/pixel.y,1.)*clamp(.082/z,.002,.103);
-   for(int i=0;i<7;i++){
-     float t=(float(i)+.7)*.143;
-     vec2 offset=d*r*t*t;
-     float A=z-zAt(uv+offset),B=z-zAt(uv-offset);
-     float extent=scale*(.04+.38*t);
-     float ao1=max(0.,A-.0015*z)/(abs(A)+.019*t+.001)*max(0.,1.-abs(A)/extent);
-     float ao2=max(0.,B-.0015*z)/(abs(B)+.019*t+.001)*max(0.,1.-abs(B)/extent);
-     o+=min(1.,(ao1+ao2)*smoothstep(.001,.018*t+.004,A+B));
-     d=mat2(-.737,.676,-.676,-.737)*d;
-   }
-   return 1.-clamp(o*.118,0.,.49);
- }
  vec3 film(vec3 x){
    x=max(x,vec3(0.));
    return clamp(x*(2.27*x+.148)/(x*(2.11*x+.83)+.175),0.,1.);
@@ -67,24 +45,12 @@ const postFrag=`
  void main(){
   vec2 uv=vUv, delta=uv-.5;
   float vig=dot(delta,delta);
-  float s=distress*step(.917,hash(vec2(floor(uv.y*90.),floor(time*18.))));
-  uv.x+=s*.003*sin(158.*time+uv.y);
-  vec3 c=rgb(uv);
-  float z=zAt(uv);
-  vec3 n=rgb(uv+vec2(0,pixel.y)),b=rgb(uv-vec2(0,pixel.y)),w=rgb(uv-vec2(pixel.x,0)),e=rgb(uv+vec2(pixel.x,0));
-  vec3 avg=.25*(n+b+w+e);
-  float dif=abs(lum(c)-lum(avg));
-  c=mix(c,avg,smoothstep(.025,.26,dif)*.26);
-  if(quality>.4&&z<38.) c*=occ(uv,z,1.);
-  vec3 halo=vec3(0.);
-  if(quality>.4){
-   for(int i=0;i<8;i++){
-     float angle=float(i)*2.4;
-     vec2 v=pixel*vec2(cos(angle),sin(angle))*float(i+1)*2.45;
-     halo+=max(rgb(uv+v)-.68,vec3(0.));
-   }
-   c+=min(halo*.012,vec3(.085));
-  }
+  float s=distress*step(.917,hash(vec2(floor(uv.y*90.),floor(uTime*18.))));
+  uv.x+=s*.003*sin(158.*uTime+uv.y);
+  vec3 c=wfe_fxaa(tScene,uv);
+  float z=wfe_linearDepth(uv);
+  if(z<38.) c*=mix(1.,texture2D(tAO,uv).r,uAOStrength);
+  c+=min(texture2D(tBloom,uv).rgb*uHalo,vec3(.085));
   float haze=1.-exp(-max(0.,z-2.4)*.00218*(1.-.91*inside));
   if(z<90.)c=mix(c,mix(vec3(1.02,.86,.66),vec3(.59,.187,.112),dusk),haze*.69);
   c*=exposure*vec3(1.026,1.005,.947);
@@ -94,24 +60,43 @@ const postFrag=`
   c=pow(max(vec3(0.),c),vec3(.467));
   c=c*vec3(.99,.989,.954)+vec3(.012,.018,.016)*(1.-c);
   c*=max(.38,1.-vig*(.33+.17*inside+.55*distress)-vig*vig*.83);
-  float grain=hash(gl_FragCoord.xy+vec2(fract(time*12.),floor(time*21.)*13.))-.5;
+  float grain=hash(gl_FragCoord.xy+vec2(fract(uTime*12.),floor(uTime*21.)*13.))-.5;
   c+=grain*(.024+.042*distress);
   gl_FragColor=vec4(c,1.);
  }
 `
-export function makeView(canvas){
- const gpu=new T.WebGLRenderer({canvas,antialias:false,alpha:false,stencil:false,preserveDrawingBuffer:false,powerPreference:'high-performance'})
+// Quality presets (settings 0/1/2). Pixel caps and shadow sizes are the old ones.
+export const TIERS={
+ low:{name:'low',dpr:1,maxPixels:950000,msaa:0,aa:'none',bloomLevels:1,ao:'off',shadowSize:1536,halo:0},
+ standard:{name:'standard',dpr:1.25,maxPixels:1940000,msaa:0,aa:'fxaa',bloomLevels:1,ao:'half',shadowSize:2048,halo:.042},
+ high:{name:'high',dpr:1.65,maxPixels:3200000,msaa:4,aa:'none',bloomLevels:2,ao:'half',shadowSize:4096,halo:.034}
+}
+const TIER_NAMES=['low','standard','high']
+// Cutout foliage (leaf cards, bamboo, grass, banana) lives on this layer: the pipeline draws it with
+// a depth prepass so its lit fragment shader runs about once per pixel.
+export const FOLIAGE_LAYER=4
+export async function makeView(canvas,settings){
+ const engine=await Engine.create({canvas,tiers:TIERS,tier:TIER_NAMES[settings.quality],pauseOnHidden:false,powerPreference:'high-performance'})
+ // The game keeps its own requestAnimationFrame loop (timing unchanged); the engine's loop stays off.
+ engine.pause('banquet')
+ const gpu=engine.renderer
+ gpu.outputColorSpace=T.SRGBColorSpace // the cup close-ups render straight to the canvas
  gpu.shadowMap.enabled=true
  gpu.shadowMap.type=T.PCFShadowMap
  gpu.shadowMap.autoUpdate=false;gpu.shadowMap.needsUpdate=true
- gpu.info.autoReset=false
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(65,1,.042,105)
  camera.rotation.order='YXZ'
- const target=new T.WebGLRenderTarget(1,1,{type:gpu.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType,depthTexture:new T.DepthTexture(1,1,T.UnsignedIntType)})
- const pp=new T.Scene(),flat=new T.OrthographicCamera(-1,1,1,-1,0,2)
- const u={image:{value:target.texture},depths:{value:target.depthTexture},pixel:{value:new T.Vector2()},rangeNF:{value:new T.Vector2(camera.near,camera.far)},
-    time:{value:0},inside:{value:0},dusk:{value:0},exposure:{value:1},distress:{value:0},quality:{value:1}}
- pp.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({uniforms:u,vertexShader:vert,fragmentShader:postFrag,depthTest:false,depthWrite:false})))
+ const u={time:{value:0},inside:{value:0},dusk:{value:0},exposure:{value:1},distress:{value:0},uHalo:{value:engine.tier.halo}}
+ const pipe=new RenderPipeline(engine,{scene,camera,gradeFragment:GRADE,
+  gradeUniforms:{inside:u.inside,dusk:u.dusk,exposure:u.exposure,distress:u.distress,uHalo:u.uHalo},
+  bloom:{threshold:.68,knee:.08,start:2},
+  ao:{radius:.082,strength:1,maxDist:38,blur:'single'},
+  alphaPrepassLayer:FOLIAGE_LAYER,
+  // One quantised, p95-driven controller replaces the old fps-average autoscale.
+  dynamicResolution:{targetMs:20,steps:[.5,.625,.75,.875,1],window:120,hysteresisSec:1.75}
+ })
+ pipe.alphaPrepassEnabled=engine.tier.msaa>0
+ engine.add(pipe)
  const sun=new T.DirectionalLight(0xffe5be,3.4)
  sun.position.set(-15,24,-12)
  sun.castShadow=true
@@ -122,11 +107,15 @@ export function makeView(canvas){
  sun.shadow.intensity=.95
  const hemi=new T.HemisphereLight(0xe8f1ff,0xb6a085,1.32)
  scene.add(sun,sun.target,hemi)
+ // The foliage layer is not in the main camera pass, so let the sun's shadow camera see it.
+ sun.shadow.camera.layers.enable(FOLIAGE_LAYER)
  const sky=new T.Mesh(new T.SphereGeometry(79,72,36),new T.ShaderMaterial({
   uniforms:{t:{value:maps.karst},dusk:u.dusk,sun:{value:sun.position.clone().normalize()}},
-  side:T.BackSide,depthWrite:false,vertexShader:skyVert,fragmentShader:skyFrag
+  side:T.BackSide,depthWrite:false,depthTest:true,depthFunc:T.LessEqualDepth,vertexShader:skyVert,fragmentShader:skyFrag
  }))
- sky.renderOrder=-1;sky.frustumCulled=false;scene.add(sky)
+ // Drawn after every opaque object at depth = far (gl_Position = p.xyww, LEQUAL): early-Z skips
+ // every sky pixel already covered by the village instead of shading the whole screen first.
+ sky.renderOrder=999;sky.frustumCulled=false;scene.add(sky)
  const daySun=new T.Color(0xffe4bb),duskSun=new T.Color(0xff7843),dayHemi=new T.Color(0xe3eeff),duskHemi=new T.Color(0xafa9c5)
  const dust=new T.BufferGeometry(),p=[],r=seed(137)
  for(let i=0;i<1150;i++)p.push(r(-15,15),r(0,5.6),r(-9,16))
@@ -141,39 +130,41 @@ export function makeView(canvas){
    fragmentShader:`varying float k;void main(){gl_FragColor=vec4(1.,.84,.51,k*(1.-smoothstep(.06,.5,length(gl_PointCoord-.5))));}`
  }))
  scene.add(motes)
- let quality=1,stage=0,exposure=1,time=0,autoscale=1,elapsed=0,samples=0,recovery=0,focusZ=0
- // Scale only the 3D target when a lean GPU is persistently slow. Letters,
- // dials and the field notebook are always rendered at native resolution.
- function pace(dt,settings){
-   if(quality===2||dt<=0)return
-   samples++;elapsed+=dt
-   if(elapsed<1.75)return
-   const fps=samples/elapsed
-   const floor=quality===0?.41:.61
-   let next=autoscale
-   if(fps<27){next=Math.max(floor,autoscale*(fps<14?.72:.85));recovery=0}
-   else if(fps>50&&autoscale<.99){
-     if(++recovery>=5){next=Math.min(1,autoscale+.1);recovery=0}
-   }else recovery=0
-   if(Math.abs(next-autoscale)>.01){autoscale=next;size(settings)}
-   samples=elapsed=0
- }
+ let quality=-1,stage=0,exposure=1,time=0,focusZ=0,lastStep=0,foliage=[]
+ // Frame timing for the dynamic-resolution controller (only frames where the player walks).
+ function pace(dt){lastStep=dt}
+ // Quality preset → engine tier: HDR target samples, FXAA/MSAA, AO resolution, bloom, pixel cap.
+ // Dynamic resolution scales only the 3D targets, never the DOM letters, dials or notebook.
  function size(settings){
-  quality=settings.quality
-  u.quality.value=quality
-  const w=innerWidth,h=innerHeight
-  const ratio=Math.min(devicePixelRatio,[1,1.25,1.65][quality],Math.sqrt([950000,1940000,3200000][quality]/(w*h)))*autoscale
-  const rw=Math.max(1,Math.round(w*ratio)),rh=Math.max(1,Math.round(h*ratio))
-  camera.aspect=w/h;camera.updateProjectionMatrix()
-  gpu.setSize(rw,rh,false)
-  target.setSize(rw,rh)
-  u.pixel.value.set(1/rw,1/rh)
-  const map=Math.min(gpu.capabilities.maxTextureSize,[1536,3072,4096][quality])
+  if(quality!==settings.quality){
+   quality=settings.quality
+   engine.setTier(TIER_NAMES[quality])
+   pipe.alphaPrepassEnabled=engine.tier.msaa>0
+   u.uHalo.value=engine.tier.halo
+   if(pipe.dynRes)pipe.dynRes.enabled=quality<2
+   setFoliageAA()
+  }
+  pipe.resize(innerWidth,innerHeight)
+  const map=Math.min(gpu.capabilities.maxTextureSize,engine.tier.shadowSize)
   if(sun.shadow.mapSize.x!==map){
    sun.shadow.mapSize.set(map,map)
    if(sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null}
    gpu.shadowMap.needsUpdate=true
   }
+ }
+ // Alpha-to-coverage smooths cutout edges when the HDR target is multisampled (high).
+ function setFoliageAA(){
+  const a2c=engine.tier.msaa>0&&!engine.caps.software
+  for(const mat of foliage)if(mat.alphaToCoverage!==a2c){mat.alphaToCoverage=a2c;mat.needsUpdate=true}
+ }
+ // Called once the village is built: move every mesh that uses a cutout foliage material onto the
+ // prepass layer and register those materials with the pipeline's AlphaPrepass.
+ function foliageLayer(materials){
+  foliage=[...materials]
+  const set=new Set(foliage)
+  scene.traverse(o=>{if(o.isMesh&&set.has(o.material))o.layers.set(FOLIAGE_LAYER)})
+  pipe.alphaPrepass.collectFromScene(scene)
+  setFoliageAA()
  }
  // The sun's shadow box follows the walker between the square and the north
  // forecourt. The phase can be fractional: dusk deepens within a chapter.
@@ -205,11 +196,31 @@ export function makeView(canvas){
   u.exposure.value=exposure*settings.brightness
   u.distress.value=settings.motion?flash:0
   sky.position.copy(camera.position)
+  camera.updateMatrixWorld()
+  view.cullProps?.(camera,gpu.shadowMap.needsUpdate)
+  const t0=performance.now()
   gpu.info.reset()
-  gpu.setRenderTarget(target);gpu.render(scene,camera)
-  gpu.setRenderTarget(null);gpu.render(pp,flat)
+  pipe.render(exact?0:dt,time)
+  if(!exact&&lastStep>0){
+   const {calls,triangles}=gpu.info.render
+   engine.stats.record(lastStep*1000,performance.now()-t0,calls,triangles)
+   lastStep=0
+  }
  }
- return {scene,camera,gpu,draw,size,pace,lightPhase,follow,u,sun,updateShadow:()=>gpu.shadowMap.needsUpdate=true,
-  scale(s,settings){autoscale=s;size(settings)}}
+ // Context restored: three re-creates programs, buffers and targets lazily; the static sun shadow
+ // map must be redrawn and every canvas / data texture re-uploaded from its retained source.
+ function restore(){
+  scene.traverse(o=>{
+   const mats=Array.isArray(o.material)?o.material:o.material?[o.material]:[]
+   for(const mat of mats)for(const k in mat){const t=mat[k];if(t&&t.isTexture&&(t.isCanvasTexture||t.isDataTexture))t.needsUpdate=true}
+  })
+  if(view.noise)view.noise.needsUpdate=true
+  gpu.shadowMap.needsUpdate=true
+ }
+ const view={scene,camera,gpu,engine,pipe,draw,size,pace,lightPhase,follow,u,sun,sky,foliageLayer,restore,
+  updateShadow:()=>gpu.shadowMap.needsUpdate=true,
+  scale(s,settings){pipe.setUserScale(s);size(settings)}}
+ size(settings)
+ return view
 }
 

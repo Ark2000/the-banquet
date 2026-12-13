@@ -1,14 +1,61 @@
-import {bytes,clamp} from './assets.js'
+import {store,sounds,clamp} from './assets.js'
+// Clip lengths (s) for captions before a clip has been decoded.
+const DURATION={applause:11.27,bell:3.70,bowl:1.99,call:12.65,chalk:3.30,chant:7.10,chink:1.42,chop:9.50,cicadas:15.00,clack:1.09,count:5.95,dial:0.62,door:3.02,empty:4.15,floor0:1.13,floor1:1.13,floor2:1.13,frame:10.03,greet:7.56,here:2.40,hum:8.00,keys:1.37,kitchen:7.20,last:12.43,latch:0.88,march:32.44,meeting:11.11,murmur:14.20,name:2.55,night:13.00,order:10.57,outside:5.87,paper:0.90,recite:13.71,roll:13.64,school:8.92,simmer:10.00,stamp:1.30,static:1.60,step0:0.55,step1:0.55,step2:0.55,step3:0.55,step4:0.55,switch:0.76,toll:6.20}
+// Decoded before the walk starts: the ambience beds, footsteps and the interface sounds.
+const CORE=['cicadas','night','hum','step0','step1','step2','step3','step4','floor0','floor1','floor2','paper','chink','latch','clack','dial','switch','keys','door','static','bowl']
+// Decoded PCM held at most (the compressed OGG Blobs always stay).
+const PCM_BUDGET=32*1048576
+const SCENE_SPEC={
+ recite:{at:[-10.75,1.4,-14.4],ref:2.4,roll:.62,wall:true},
+ chop:{at:[10,1,-17.95],ref:2,roll:.6,wall:true},
+ simmer:{at:[13.6,1,-17.85],ref:1.3,roll:.8,wall:true},
+ murmur:{at:[0,1.5,-30.4],ref:3.2,roll:.5}
+}
 export class VillageSound {
  constructor(settings,caption){
-  this.cfg=settings;this.caption=caption;this.ctx=null;this.buffers={};this.active=new Set()
+  this.cfg=settings;this.caption=caption;this.ctx=null;this.active=new Set()
   this.loops={};this.scene={};this.paused=false;this.failed=[];this.time=0;this.lastStep=-1
+  this.known=new Set(sounds());this.pcm=new Map();this.pcmBytes=0;this.loading=new Map()
  }
  get clock(){return this.ctx?.state==='running'?this.ctx.currentTime:this.time}
+ // Clips decode lazily from their Blobs into an LRU over PCM_BUDGET. Clips that are playing are
+ // never evicted. The context runs at 24 kHz, the clips' own rate, which halves the PCM held.
+ cached(id){
+  const b=this.pcm.get(id)
+  if(b){this.pcm.delete(id);this.pcm.set(id,b)}
+  return b
+ }
+ load(id){
+  const hit=this.cached(id)
+  if(hit)return Promise.resolve(hit)
+  let p=this.loading.get(id)
+  if(!p){
+   p=store.audio('sfx-'+id,this.ctx).then(buf=>{
+    this.pcm.set(id,buf);this.pcmBytes+=buf.length*buf.numberOfChannels*4
+    this.evict()
+    return buf
+   },e=>{if(!this.failed.includes(id))this.failed.push(id);throw e}).finally(()=>this.loading.delete(id))
+   this.loading.set(id,p)
+  }
+  return p
+ }
+ evict(){
+  if(this.pcmBytes<=PCM_BUDGET)return
+  const busy=new Set();for(const a of this.active)busy.add(a.id)
+  for(const [id,buf] of this.pcm){
+   if(this.pcmBytes<=PCM_BUDGET)break
+   if(busy.has(id))continue
+   this.pcm.delete(id);store.evictAudio('sfx-'+id)
+   this.pcmBytes-=buf.length*buf.numberOfChannels*4
+  }
+ }
  start(){
   if(this.ctx){this.pause(false);return this.ready}
   try{
-   const ctx=this.ctx=new AudioContext({latencyHint:'interactive'})
+   let ctx
+   try{ctx=new AudioContext({latencyHint:'interactive',sampleRate:24000})}
+   catch{ctx=new AudioContext({latencyHint:'interactive'})}
+   this.ctx=ctx
    ctx.resume().catch(()=>{})
    this.master=ctx.createGain();this.master.gain.value=this.cfg.volume
    const limit=ctx.createDynamicsCompressor()
@@ -16,12 +63,16 @@ export class VillageSound {
    this.master.connect(limit).connect(ctx.destination)
    this.filter=ctx.createBiquadFilter();this.filter.type='lowpass';this.filter.frequency.value=10000
    this.filter.Q.value=.15;this.filter.connect(this.master)
-   this.ready=Promise.all(PAYLOAD.sounds.map(async id=>{
-    try{this.buffers[id]=await ctx.decodeAudioData(bytes('sfx-'+id))}
-    catch(e){this.failed.push(id)}
-   })).then(()=>{this.decoded=true})
+   this.ready=Promise.all(CORE.filter(id=>this.known.has(id)).map(id=>this.load(id).catch(()=>{}))).then(()=>{
+    this.decoded=true
+    // Pre-decode only the opening broadcast clips; all other voice clips decode lazily on play()
+    // so steady-state PCM memory stays well within budget.
+    const opening=['march','call'].filter(id=>this.known.has(id)&&!CORE.includes(id))
+    const next=()=>{const id=opening.shift();if(id)this.load(id).catch(()=>{}).then(()=>setTimeout(next,60))}
+    setTimeout(next,400)
+   })
    return this.ready
-  }catch(e){this.failed=PAYLOAD.sounds.slice();return Promise.resolve()}
+  }catch(e){this.failed=[...this.known];return Promise.resolve()}
  }
  pause(value){
   this.paused=value
@@ -35,23 +86,34 @@ export class VillageSound {
  // Each sound can be attached to a physical source. The low-pass bus is heard
  // through the plaster when the listener is inside one of the two houses.
  play(id,level=.6,o={}){
-  if(!this.buffers[id]||!this.ctx)return
-  const c=this.ctx,source=c.createBufferSource(),gain=c.createGain()
-  source.buffer=this.buffers[id];source.loop=Boolean(o.loop)
-  source.playbackRate.value=o.rate||1
+  if(!this.ctx||!this.known.has(id))return
+  const c=this.ctx,gain=c.createGain()
   gain.gain.value=level
-  let tail=source,p
+  let p
   if(o.at){
    p=c.createPanner();p.panningModel='equalpower';p.distanceModel='inverse'
    p.refDistance=o.ref||2;p.rolloffFactor=o.roll??.59;p.maxDistance=33
    p.positionX.value=o.at[0];p.positionY.value=o.at[1];p.positionZ.value=o.at[2]
-   tail=tail.connect(p)
+   p.connect(gain)
   }
-  tail.connect(gain).connect(o.wall?this.filter:this.master)
-  const track={source,gain,p,id,tag:o.tag||id}
+  gain.connect(o.wall?this.filter:this.master)
+  const track={source:null,gain,p,id,tag:o.tag||id}
   this.active.add(track)
-  source.onended=()=>{this.active.delete(track);source.disconnect();gain.disconnect();p?.disconnect()}
-  source.start(c.currentTime+(o.delay||0),o.offset||0)
+  const when=c.currentTime+(o.delay||0)
+  const done=()=>{this.active.delete(track);track.source?.disconnect();gain.disconnect();p?.disconnect()}
+  const go=buf=>{
+   // Not decoded in time: a one-shot that is already over is dropped rather than played late.
+   if(track.stopped||!o.loop&&c.currentTime-when>Math.min(1.5,buf.duration*.5)){done();return}
+   const source=c.createBufferSource()
+   source.buffer=buf;source.loop=Boolean(o.loop)
+   source.playbackRate.value=o.rate||1
+   source.connect(p||gain)
+   track.source=source;source.onended=done
+   source.start(Math.max(when,c.currentTime),o.offset||0)
+  }
+  const buf=this.cached(id)
+  if(buf)go(buf)
+  else this.load(id).then(go,done)
   return track
  }
  stop(tag,ramp=.04){
@@ -63,7 +125,7 @@ export class VillageSound {
    a.stopped=true;a.gain.gain.cancelScheduledValues(t)
    a.gain.gain.setValueAtTime(a.gain.gain.value,t)
    a.gain.gain.linearRampToValueAtTime(0,t+ramp)
-   try{a.source.stop(t+ramp+.012)}catch{}
+   try{a.source?.stop(t+ramp+.012)}catch{}
   }
  }
  reset(){
@@ -93,7 +155,7 @@ export class VillageSound {
  }
  broadcast(id,tag='story',opt={}){
   if(tag!=='routine'){this.stop('routine');this.stop('song',.16)}
-  const duration=this.buffers[id]?.duration||({call:12.65,order:10.57,roll:13.64,frame:10.03,last:12.88,outside:5.87,empty:4.15,meeting:11.12}[id]||5)
+  const duration=this.cached(id)?.duration||DURATION[id]||5
   this.speakUntil=this.time+duration
   this.play(id,opt.level||1.02,{at:[2.435,5.88,.98],ref:8,roll:.29,wall:true,tag,...opt})
   // The second horn stands in the north yard and carries the same line.
@@ -112,25 +174,16 @@ export class VillageSound {
  // so a resumed game hears the same village as the one that was saved.
  story(s,mode){
   const done=mode==='ending'||!!s.ending,live=s.stage===2
-  const want={
-   recite:live&&s.schoolHeard&&!s.school,
-   chop:live&&s.essay&&!s.kitchen,
-   simmer:s.radio&&!done,
-   murmur:(s.called||s.stage===3)&&!s.inHall&&!done
-  }
-  const spec={
-   recite:['recite',.5,{at:[-10.75,1.4,-14.4],ref:2.4,roll:.62,wall:true}],
-   chop:['chop',.58,{at:[10,1,-17.95],ref:2,roll:.6,wall:true}],
-   simmer:['simmer',.34,{at:[13.6,1,-17.85],ref:1.3,roll:.8,wall:true}],
-   murmur:['murmur',.66,{at:[0,1.5,-30.4],ref:3.2,roll:.5}]
-  }
-  for(const [key,on] of Object.entries(want)){
-   if(on&&!this.scene[key]){
-    const [id,level,o]=spec[key]
-    this.scene[key]=this.play(id,level,{...o,loop:true,tag:'scene-'+key,offset:Math.random()*3})
-    if(this.scene[key]&&key!=='simmer'&&this.time>=this.speakUntil)this.caption(key,3.8)
-   }else if(!on&&this.scene[key]){this.stop('scene-'+key,key==='murmur'?.02:.09);delete this.scene[key]}
-  }
+  this._syncScene('recite',live&&s.schoolHeard&&!s.school,'recite',.5,SCENE_SPEC.recite)
+  this._syncScene('chop',live&&s.essay&&!s.kitchen,'chop',.58,SCENE_SPEC.chop)
+  this._syncScene('simmer',!!(s.radio&&!done),'simmer',.34,SCENE_SPEC.simmer)
+  this._syncScene('murmur',!!((s.called||s.stage===3)&&!s.inHall&&!done),'murmur',.66,SCENE_SPEC.murmur)
+ }
+ _syncScene(key,on,id,level,o){
+  if(on&&!this.scene[key]){
+   this.scene[key]=this.play(id,level,{...o,loop:true,tag:'scene-'+key,offset:Math.random()*3})
+   if(this.scene[key]&&key!=='simmer'&&this.time>=this.speakUntil)this.caption(key,3.8)
+  }else if(!on&&this.scene[key]){this.stop('scene-'+key,key==='murmur'?.02:.09);delete this.scene[key]}
  }
  tick(dt,camera,s,inside,mode){
   if(!this.playing||this.paused)return
@@ -145,13 +198,15 @@ export class VillageSound {
    l.setPosition(x,y,z);l.setOrientation(-mat[8],-mat[9],-mat[10],mat[4],mat[5],mat[6])
   }
   const silence=this.time<this.hush||s.stage===3, fade=silence?.014:.44
-  const field=inside?.31:1,late=s.stage===2
-  this.filter.frequency.setTargetAtTime(inside?1850:9630,c.currentTime,.272)
+  const field=inside?.31:1,late=s.stage===2,now=c.currentTime
+  this.filter.frequency.setTargetAtTime(inside?1850:9630,now,.272)
   this.story(s,mode)
-  for(const [id,level] of Object.entries({air:late?.029:.187,tree:late?.024:.141,north:late?.022:.15,night:late?.12:.048,wire:.088})){
-    const channel=this.loops[id]
-    if(channel)channel.gain.gain.setTargetAtTime(silence?0:level*field,c.currentTime,fade)
-  }
+  const L=this.loops
+  if(L.air)L.air.gain.gain.setTargetAtTime(silence?0:(late?.029:.187)*field,now,fade)
+  if(L.tree)L.tree.gain.gain.setTargetAtTime(silence?0:(late?.024:.141)*field,now,fade)
+  if(L.north)L.north.gain.gain.setTargetAtTime(silence?0:(late?.022:.15)*field,now,fade)
+  if(L.night)L.night.gain.gain.setTargetAtTime(silence?0:(late?.12:.048)*field,now,fade)
+  if(L.wire)L.wire.gain.gain.setTargetAtTime(silence?0:.088*field,now,fade)
   if(mode!=='walk'||silence||s.hallActive||s.stage>=2||this.time<this.speakUntil)return
   if(!s.stage&&this.time>=this.march){
    this.play('march',.352,{at:[2.43,6.08,.98],wall:true,ref:5.4,roll:.42,tag:'song'})

@@ -71,6 +71,7 @@ function gate(root,space,nodes){
  for(let i=0;i<9;i++){const k=ring(chain,m.darkIron,-.24+i*.06,Math.sin(i*.38)*.03-.03,0,.026,.006,i%2?0:HP);k.rotation.y=i%2?HP:0}
  box(chain,m.darkIron,.02,-.13,.02,.12,.15,.05);ring(chain,m.darkIron,.02,-.04,.02,.04,.009,0)
  nodes.gateHot=space.hot(g,'gate',0,1.1,.05,1.5,2,.3,2.7)
+ batch(g)
 }
 function school(g,space,nodes){
  const {hot,block}=space
@@ -314,41 +315,43 @@ function hall(root,space,nodes){
  box(g,m.timber,0,3.76,5.75,13.2,.22,.24)
  for(const x of [-4.9,-1.75,1.75,4.9])box(g,m.timber,x,3.8,5.22,.16,.16,1.2)
  roof(g,13.8,13,3.83,2.25,true)
- // Inside: columns, beams, the shrouded altar, six square tables.
+ // Inside: columns, beams, the shrouded altar, six square tables (culled behind opaque walls from south).
+ const hi=group(g,0,0,0,0,true)
+ nodes.interiors?.push({id:'hall',group:hi})
  for(const x of [-4.4,4.4])for(const z of [-1.9,1.9]){
-  cyl(g,m.post,x,2.25,z,.15,.17,4.5,14);cyl(g,m.stoneCap,x,.1,z,.24,.26,.2,12);block(g,x,z,.34,.34,4.5)
+  cyl(hi,m.post,x,2.25,z,.15,.17,4.5,14);cyl(hi,m.stoneCap,x,.1,z,.24,.26,.2,12);block(hi,x,z,.34,.34,4.5)
  }
- for(const z of [-3.3,-1.1,1.1,3.3])box(g,m.timber,0,4.4,z,12.6,.26,.24)
- for(const x of [-4.4,0,4.4])box(g,m.timber,x,4.55,0,.22,.3,9.4)
- const altar=table(g,0,-4.05,4.4,.66,space,0,1.02,m.redwood)
- box(g,m.redwood,0,1.55,-4.38,3.2,1.0,.4)
- for(let i=0;i<9;i++)box(g,m.ink,-1.3+i*.325,1.2,-4.17,.18,.28+(i%2)*.05,.05)
+ for(const z of [-3.3,-1.1,1.1,3.3])box(hi,m.timber,0,4.4,z,12.6,.26,.24)
+ for(const x of [-4.4,0,4.4])box(hi,m.timber,x,4.55,0,.22,.3,9.4)
+ const altar=table(hi,0,-4.05,4.4,.66,space,0,1.02,m.redwood)
+ box(hi,m.redwood,0,1.55,-4.38,3.2,1.0,.4)
+ for(let i=0;i<9;i++)box(hi,m.ink,-1.3+i*.325,1.2,-4.17,.18,.28+(i%2)*.05,.05)
  const cloth=new T.PlaneGeometry(3.4,.86,24,6),cp=cloth.attributes.position
  for(let i=0;i<cp.count;i++)cp.setZ(i,.025*Math.sin(cp.getX(i)*9)+.05*Math.max(0,-cp.getY(i)))
  cloth.computeVertexNormals()
  // A plain shroud: the banner cloth waves and frays, this one must stay still.
- mesh(g,cloth,new T.MeshStandardMaterial({color:0x9c2214,map:m.redCloth.map,roughness:.97,side:T.DoubleSide}),0,1.78,-4.12)
+ mesh(hi,cloth,new T.MeshStandardMaterial({color:0x9c2214,map:m.redCloth.map,roughness:.97,side:T.DoubleSide}),0,1.78,-4.12)
  lamp(altar,-1.7,1.02,.08,.5);lamp(altar,1.7,1.02,.08,.5)
  lathe(altar,m.old,0,1.02,.05,[[0,0],[.09,0],[.11,.04],[.12,.12],[.1,.16],[0,.15]],16)
  for(let i=0;i<5;i++)rod(altar,0x6d2a17,V(-.04+i*.02,1.16,.05),V(-.04+i*.02+r(-.01,.01),1.36,.05),.0035)
- hot(g,'altar',0,1.6,-4.0,3.6,1.3,.9,3.2)
- box(g,m.nut,0,3.2,-4.53,1.28,1.74,.05)
- card(g,m.print1,0,3.2,-4.5,1.15,1.6)
- sign(g,'忠于毛主席',-1.3,2.95,-4.52,.34,1.82,{bg:'#ab1f10',ink:'#f1d48e',font:'Song'})
- sign(g,'忠于毛泽东思想',1.3,2.95,-4.52,.34,1.82,{bg:'#ab1f10',ink:'#f1d48e',font:'Song'})
- sign(g,'三忠于　四无限',0,4.22,-4.52,3.3,.38,{bg:'#a51e10',ink:'#f2d690',font:'Song'})
+ hot(hi,'altar',0,1.6,-4.0,3.6,1.3,.9,3.2)
+ box(hi,m.nut,0,3.2,-4.53,1.28,1.74,.05)
+ card(hi,m.print1,0,3.2,-4.5,1.15,1.6)
+ sign(hi,'忠于毛主席',-1.3,2.95,-4.52,.34,1.82,{bg:'#ab1f10',ink:'#f1d48e',font:'Song'})
+ sign(hi,'忠于毛泽东思想',1.3,2.95,-4.52,.34,1.82,{bg:'#ab1f10',ink:'#f1d48e',font:'Song'})
+ sign(hi,'三忠于　四无限',0,4.22,-4.52,3.3,.38,{bg:'#a51e10',ink:'#f2d690',font:'Song'})
  // A wired box speaker on the back wall, as in every home.
- const spk=group(g,4.9,2.9,-4.5)
+ const spk=group(hi,4.9,2.9,-4.5)
  box(spk,m.nut,0,0,0,.42,.5,.16)
  cyl(spk,m.linen,0,.03,.085,.15,.15,.01,20).rotation.x=HP
  sign(spk,'广播',0,-.19,.083,.18,.06,{ink:'#2a1a10',font:'Song'})
- rod(g,m.ink,V(4.9,3.15,-4.52),V(4.9,4.4,-4.52),.004)
+ rod(hi,m.ink,V(4.9,3.15,-4.52),V(4.9,4.4,-4.52),.004)
  const spots=[[-2.35,2.45],[2.35,2.45],[-2.35,.15],[2.35,.15],[-2.35,-2.15],[2.35,-2.15]]
  spots.forEach(([x,z],k)=>{
-  const t=table(g,x,z,1.05,1.05,space,0,.8,m.light)
+  const t=table(hi,x,z,1.05,1.05,space,0,.8,m.light)
   for(let s=0;s<4;s++){
    const a=s*HP,dx=Math.sin(a),dz=Math.cos(a)
-   bench(g,x+dx*.78,z+dz*.78,1.02,space,a+r(-.04,.04))
+   bench(hi,x+dx*.78,z+dz*.78,1.02,space,a+r(-.04,.04))
    for(const o of [-.24,.24]){
     const mine=k===5&&s===2&&o>0
     const px=dx*.33+dz*o,pz=dz*.33-dx*o
@@ -364,7 +367,7 @@ function hall(root,space,nodes){
   if(k===2||k===3)lamp(t,.28,.8,-.3,.26)
  })
  // Seat forty-eight. The place card and the blue-rimmed mug.
- const t48=group(g,2.35,0,-2.15)
+ const t48=group(hi,2.35,0,-2.15)
  const mine=group(t48,-.24,.8,-.33,0)
  bowl(mine,0,0,0,false,1)
  for(const e of [-1,1])rod(mine,m.nut,V(-.13+e*.008,.008,.12),V(.13+e*.006,.008,.11),.005,.0035)
@@ -448,8 +451,10 @@ function northRed(root,nodes){
 export function buildNorth(root,space,nodes){
  gate(root,space,nodes)
  const a=group(root,PLAN.school[0],0,PLAN.school[1],HP),b=group(root,PLAN.kitchen[0],0,PLAN.kitchen[1],-HP)
- shell(a,'school',space,nodes);school(a,space,nodes)
- shell(b,'kitchen',space,nodes);kitchen(b,space,nodes)
+ const af=group(a,0,0,0,0,true),bf=group(b,0,0,0,0,true)
+ nodes.interiors?.push({id:'school',group:af},{id:'kitchen',group:bf})
+ shell(a,'school',space,nodes);school(af,space,nodes)
+ shell(b,'kitchen',space,nodes);kitchen(bf,space,nodes)
  batch(a);batch(b)
  hall(root,space,nodes)
  yard(root,space,nodes)

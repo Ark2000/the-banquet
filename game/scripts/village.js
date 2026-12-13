@@ -256,27 +256,29 @@ let steamT=0
 export function buildVillage(view){
  palette()
  const root=group(view.scene),space=spatial()
- const nodes={doors:[],red:[],bulbs:[]}
+ const nodes={doors:[],red:[],bulbs:[],interiors:[]}
  m.redCloth=new T.MeshStandardMaterial({color:0xe12b18,map:maps.cloth,roughness:.94,side:T.DoubleSide})
  m.redCloth.userData={wind:true,fabric:true}
  const a=group(root,-10.75,0,1,HP),b=group(root,10.75,0,-.7,-HP)
- shell(a,true,space,nodes);home(a,space,nodes)
- shell(b,false,space,nodes);office(b,space,nodes)
+ const af=group(a,0,0,0,0,true),bf=group(b,0,0,0,0,true)
+ nodes.interiors.push({id:'home',group:af},{id:'office',group:bf})
+ shell(a,true,space,nodes);home(af,space,nodes)
+ shell(b,false,space,nodes);office(bf,space,nodes)
  batch(a);batch(b)
  outside(root,space,nodes)
  foliage(root,space);infestation(root,nodes)
  buildNorth(root,space,nodes)
- const cullProps=instancedProps(root)
- view.scene.onBeforeRender=(renderer,scene,camera)=>cullProps(camera,renderer.shadowMap.needsUpdate)
+ // Culled once per frame in view.draw (the pipeline renders the scene more than once).
+ view.cullProps=instancedProps(root,nodes.interiors)
  wireLight(view,space,[...lampSpots,...fires])
+ // Leaf cards, bamboo, grass and banana leaves: depth prepass layer (no overdraw from discard).
+ view.foliageLayer([m.leaves,m.bamboo,m.grass,m.banana])
  let stage=-1,done=0,lastPhase=-1
  function moveDoor(d,angle){
    d.mesh.rotation.y=d.dir*angle
    d.mesh.updateWorldMatrix(true,false)
-   const h=d.hit,mat=d.mesh.matrixWorld.elements
-   h.c=mat[0];h.s=-mat[2]
-   h.x=mat[12]+h.c*d.dir*h.w
-   h.z=mat[14]-h.s*d.dir*h.w
+   const h=d.hit,mat=d.mesh.matrixWorld.elements,c=mat[0],s=-mat[2]
+   h.place(mat[12]+c*d.dir*h.w,mat[14]-s*d.dir*h.w,c,s)
  }
  function apply(s,instant=false){
   if(stage!==s.stage){
